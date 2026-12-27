@@ -1,0 +1,1190 @@
+// cabcall.cby -- CabCall: a phone's calls, in Cabpatch's look, in Cabby
+// (the calls library).
+//
+//	Recents    the calls made and taken, newest first, days between
+//	           them: several from one number in a row, of one kind, a
+//	           line (with how many); missed ones in red; the green phone
+//	           calls back, the line opens the person
+//	Contacts   a box to find them by name or number; the favourites
+//	           (starred) as big tiles; everyone A to Z
+//	Keypad     the number typed, and the contacts and recent numbers it
+//	           finds as it's typed, by number or by name (5 6 is "Jo");
+//	           the green button calls
+//	a person   their photo, name and star (a favourite); Call, Message,
+//	           Edit (or Add to contacts, for a number that isn't one);
+//	           each of their numbers; their recent calls
+//
+// It's a companion to the phone's own phone app: a call made goes to
+// Android's own call screen. On a computer, $CABBY_CALLS gives it pretend
+// calls and contacts (the calls library says how). $CABCALL_TELL: what it
+// does, printed (for its tests).
+
+use gui
+use calls
+use desktop
+use settings
+use look
+use dates
+use time
+use shell
+use local looks
+use local people
+
+const double TOP = 18.0
+const double SIDE = 16.0
+const double NAV_H = 84.0
+const double ROW_H = 84.0       // a line of the recent calls, or a contact
+const double GAP = 10.0
+const long CHECK_MS = 1500      // how often the calls are looked at for a change
+
+// the phone's glyphs (24-point path data)
+const str PHONE_GLYPH = "M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"
+const str CLOCK_GLYPH = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M12 7v5l3 2"
+const str PERSON_GLYPH = "M12 4a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M4 21c1-4 4.5-6 8-6s7 2 8 6"
+const str KEYPAD_GLYPH = "M6 4v2 M12 4v2 M18 4v2 M6 10v2 M12 10v2 M18 10v2 M6 16v2 M12 16v2 M18 16v2 M12 21v1"
+const str BACK_GLYPH = "M15 18l-6-6 6-6"
+const str STAR_GLYPH = "M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"
+const str MESSAGE_GLYPH = "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"
+const str EDIT_GLYPH = "M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"
+const str ADD_GLYPH = "M12 5v14 M5 12h14"
+const str RUB_GLYPH = "M21 5H8l-6 7 6 7h13a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1z M17 9l-6 6 M11 9l6 6"
+const str SEARCH_GLYPH = "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14 M20 20l-4-4"
+
+struct zone {
+	double X
+	double Y
+	double W
+	double H
+	str What
+	int N
+}
+
+object cabcall : gui.window {
+	gui.canvas C
+	list zone Zones
+	palette P
+	str Theme = "dark"
+	bool Tells
+	bool Phone
+
+	// what shows: "allow", "recents", "contacts", "keypad" or "person"
+	str Screen = "recents"
+	str Tab = "recents"          // the tab a person was opened from
+	list calls.call Calls
+	list call_line Lines
+	list person People
+	double Scroll
+	double MostScroll
+
+	// the keypad
+	str Digits
+	list found_number Found
+
+	// the contacts' search
+	look.text_box Search
+	bool Searching
+
+	// a person shown: their contact (-1: a number that isn't one)
+	int Who = -1
+	str WhoNumber                // the number they were opened by
+	str WhoName
+	str WhoPhoto
+
+	long Changes = -1
+	long CheckedAt
+	str Note
+	long NoteAt
+	bool MenuOpen
+	str Opening                  // a tel: address it was opened with
+
+	void build {
+		set_title "CabCall"
+		set_size 420, 780
+		set_margin 0
+		Tells = shell.has "CABCALL_TELL"
+		Phone = gui.one_window
+		Theme = settings.get "cabcall", "theme", "dark"
+		P = palette_for Theme
+		C = add_canvas 0, 0
+		C.on_draw draw
+		C.on_click clicked
+		C.on_pan panned
+		C.on_mouse_move moved
+		C.set_description "CabCall"
+		on_key keyed
+		if !Phone {
+			on_text typed_text_in
+		}
+		on_focus focused
+		every time.milliseconds(250), tick
+		Screen = calls.allowed ? "recents" : "allow"
+		if Screen != "allow" {
+			reload
+		}
+		tell "screen " + Screen + ", lines " + Lines.length.text + ", people " + People.length.text
+		if Opening.length > 0 && Screen != "allow" {
+			str A = Opening.copy
+			dial_address A
+		}
+	}
+
+	void tell const str &Words {
+		if Tells {
+			println Words
+		}
+	}
+
+	// a tel: address (another app's "call this number", the phone's Call
+	// button): the keypad, with it typed
+	void dial_address const str &Address {
+		str A = Address.copy
+		if A.lower.starts_with "tel:" {
+			A = A[4 to].replace("%2B", "+").replace("%20", "").replace "-", ""
+		}
+		Digits = digits_of A
+		Screen = "keypad"
+		Tab = "keypad"
+		find_digits
+		tell "dial " + Digits
+	}
+
+	// ---- the calls and contacts, read again when they change
+
+	void reload {
+		Calls = calls.recent 300
+		Lines = grouped Calls
+		People = people_of calls.contacts
+		// (a number written another way from its contact's, 0412 345 678
+		// and +61412345678: its name and photo all the same)
+		for i in Lines.length {
+			if Lines[i].Name.length == 0 {
+				str Num = Lines[i].Number.copy
+				int Pi = person_for Num
+				if Pi >= 0 {
+					Lines[i].Name = People[Pi].Name.copy
+					Lines[i].Photo = People[Pi].Photo.copy
+				}
+			}
+		}
+		Changes = calls.changes
+		CheckedAt = gui.now_ms
+		if Digits.length > 0 {
+			find_digits
+		}
+	}
+
+	void focused {
+		if has_focus {
+			check
+		}
+	}
+
+	void check {
+		if Screen == "allow" {
+			if calls.allowed {
+				Screen = "recents"
+				tell "allowed"
+				reload
+				C.redraw
+			}
+			return
+		}
+		long Now = calls.changes
+		CheckedAt = gui.now_ms
+		if Now != Changes {
+			reload
+			tell "changed: lines " + Lines.length.text
+			C.redraw
+		}
+	}
+
+	void tick {
+		if gui.now_ms - CheckedAt > CHECK_MS {
+			check
+		}
+		str Opened = desktop.next_opened
+		if Opened.length > 0 && Screen != "allow" {
+			dial_address Opened
+			C.redraw
+		}
+		if Note.length > 0 && gui.now_ms - NoteAt > 2200 {
+			Note = ""
+			C.redraw
+		}
+	}
+
+	void say_note const str &Words {
+		Note = Words.copy
+		NoteAt = gui.now_ms
+		tell "note " + Words
+		C.redraw
+	}
+
+	// ---- doing
+
+	void call const str &Number {
+		if Number.length == 0 {
+			return
+		}
+		tell "call " + Number
+		if calls.place Number {
+			say_note "Calling " + Number
+		} else {
+			say_note "Couldn't call " + Number
+		}
+	}
+
+	void find_digits {
+		Found = found_by Digits, People, Lines, 3
+		tell "found " + Found.length.text + (Found.length > 0 ? " " + Found[0].Number : "")
+	}
+
+	// the person a number is (-1: no contact has it)
+	int person_for const str &Number const {
+		for i in People.length {
+			for N in People[i].Numbers {
+				if same_number N, Number {
+					return (int)i
+				}
+			}
+		}
+		return -1
+	}
+
+	void open_number const str &Number, const str &Name, const str &Photo {
+		Who = person_for Number
+		WhoNumber = Number.copy
+		WhoName = Name.copy
+		WhoPhoto = Photo.copy
+		if Screen != "person" {
+			Tab = Screen.copy
+		}
+		Screen = "person"
+		Scroll = 0.0
+		tell "person " + (Who >= 0 ? People[Who].Name : Number)
+	}
+
+	void open_person int I {
+		if I < 0 || I >= (int)People.length {
+			return
+		}
+		Who = I
+		WhoNumber = People[I].Numbers.length > 0 ? People[I].Numbers[0].copy : ""
+		if Screen != "person" {
+			Tab = Screen.copy
+		}
+		Screen = "person"
+		Scroll = 0.0
+		tell "person " + People[I].Name
+	}
+
+	void go_tab const str &Name {
+		Screen = Name.copy
+		Tab = Name.copy
+		Scroll = 0.0
+		MenuOpen = false
+		if Name != "contacts" {
+			set_searching false
+		}
+		tell "screen " + Name
+	}
+
+	void set_searching bool On {
+		Searching = On
+		if Phone {
+			C.set_typing On
+			if On {
+				C.set_input "name"
+			}
+		}
+	}
+
+	// ---- drawing
+
+	str font const str &Face, double Points {
+		return Face + " " + ((int)(Points + 0.5)).text
+	}
+
+	void add_zone double X, double Y, double W, double H, const str &What, int N {
+		zone Z
+		Z.X = X
+		Z.Y = Y
+		Z.W = W
+		Z.H = H
+		Z.What = What.copy
+		Z.N = N
+		Zones.add Z
+	}
+
+	int zone_at double X, double Y const {
+		long i = Zones.length - 1
+		while i >= 0 {
+			if X >= Zones[i].X && X < Zones[i].X + Zones[i].W && Y >= Zones[i].Y && Y < Zones[i].Y + Zones[i].H {
+				return (int)i
+			}
+			i--
+		}
+		return -1
+	}
+
+	void draw {
+		Zones.clear
+		double W = (double)C.width
+		double H = (double)C.height
+		C.set_color P.Back
+		C.fill_rectangle 0.0, 0.0, W, H
+		if Screen == "allow" {
+			draw_allow W, H
+		} else {
+			if Screen == "recents" {
+				draw_recents W, H
+			} else if Screen == "contacts" {
+				draw_contacts W, H
+			} else if Screen == "keypad" {
+				draw_keypad W, H
+			} else {
+				draw_person W, H
+			}
+			draw_nav W, H
+		}
+		if MenuOpen {
+			draw_menu W, H
+		}
+		if Note.length > 0 {
+			C.set_font font("Sans", 14.0)
+			double Tw = C.text_width(Note) + 32.0
+			C.set_color P.Edge
+			C.fill_round_rectangle (W - Tw) / 2.0, H - NAV_H - 60.0, Tw, 40.0, 20.0
+			C.set_color P.Text
+			C.write (W - Tw) / 2.0 + 16.0, H - NAV_H - 50.0, Note
+		}
+	}
+
+	// a person: their photo, or a coloured circle with their first letter
+	void draw_avatar const str &Name, const str &Number, const str &Pic, double X, double Y, double Size {
+		if Pic.length > 0 && gui.is_picture(Pic) {
+			C.image_fitted X, Y, Size, Size, Pic
+			return
+		}
+		C.set_color colour_for(Name, Number)
+		C.fill_circle X + Size / 2.0, Y + Size / 2.0, Size / 2.0
+		str L = Name.length > 0 && Name[0 to 0].lower != Name[0 to 0].upper ? Name[0 to 0].upper : "#"
+		C.set_font font("Sans Bold", Size * 0.4)
+		C.set_color "#1e1e2e"
+		C.write X + (Size - C.text_width(L)) / 2.0, Y + Size * 0.27, L
+	}
+
+	// a person's colour: the same for the same name wherever they show (a
+	// number's, with no name)
+	str colour_for const str &Name, const str &Number const {
+		if Name.length == 0 {
+			return person_colour Number
+		}
+		list str All = {"#f9e2af", "#89b4fa", "#a6e3a1", "#74c7ec", "#cba6f7", "#f5c2e7", "#fab387", "#94e2d5", "#b4befe", "#eba0ac"}
+		long Sum = 0
+		for i in Name.length {
+			Sum = (Sum * 31 + ((long)Name[i] & 255)) % 1000003
+		}
+		return All[Sum % (long)All.length].copy
+	}
+
+	// a glyph (24-point path data), Size across, at X, Y
+	void draw_glyph const str &Glyph, double X, double Y, double Size, const str &Ink {
+		C.set_color Ink
+		C.set_line_width 2.0
+		C.path X, Y, Size / 24.0, Glyph
+	}
+
+	// the green phone: calls Number
+	void draw_call_button double X, double Y, double Size, const str &What, int N, const str &Said {
+		C.set_color "#2f8f4f"
+		C.fill_circle X + Size / 2.0, Y + Size / 2.0, Size / 2.0
+		draw_glyph PHONE_GLYPH, X + Size * 0.27, Y + Size * 0.27, Size * 0.46, "#ffffff"
+		add_zone X, Y, Size, Size, What, N
+		C.part "button", Said, X, Y, Size, Size
+	}
+
+	// a round button with a glyph
+	void draw_round_button double X, double Y, double Size, const str &Glyph, const str &Ink, const str &What, const str &Said {
+		C.set_color P.Edge
+		C.fill_circle X + Size / 2.0, Y + Size / 2.0, Size / 2.0
+		draw_glyph Glyph, X + Size * 0.27, Y + Size * 0.27, Size * 0.46, Ink
+		add_zone X, Y, Size, Size, What, 0
+		C.part "button", Said, X, Y, Size, Size
+	}
+
+	// a screen's title, and its menu's button
+	void draw_title const str &Title, double W {
+		C.set_font font("Sans Bold", 28.0)
+		C.set_color P.Text
+		C.write SIDE + 4.0, TOP + 8.0, Title
+		str Ink = P.Text.copy
+		draw_round_button W - SIDE - 52.0, TOP, 52.0, "M4 7h16 M4 12h16 M4 17h16", Ink, "menu", "Menu"
+	}
+
+	// a small heading over a list's part
+	void draw_heading const str &Words, double Y {
+		C.set_font font("Sans Bold", 13.0)
+		C.set_color P.Sub
+		C.write SIDE + 4.0, Y, Words
+	}
+
+	// the tabs along the foot
+	void draw_nav double W, double H {
+		double Y = H - NAV_H
+		C.set_color P.Card
+		C.fill_rectangle 0.0, Y, W, NAV_H
+		C.set_color P.Edge
+		C.fill_rectangle 0.0, Y, W, 1.0
+		list str Names = {"recents", "contacts", "keypad"}
+		list str Words = {"Recents", "Contacts", "Keypad"}
+		list str Glyphs = {CLOCK_GLYPH.copy, PERSON_GLYPH.copy, KEYPAD_GLYPH.copy}
+		double Tw = (W - SIDE * 2.0 - 16.0) / 3.0
+		for i in 3 {
+			double X = SIDE + (double)i * (Tw + 8.0)
+			bool On = Tab == Names[i]
+			if On {
+				C.set_color P.Accent
+				C.fill_round_rectangle X, Y + 8.0, Tw, NAV_H - 24.0, 20.0
+			}
+			str Ink = On ? P.OnAccent.copy : P.Sub.copy
+			draw_glyph Glyphs[i], X + Tw / 2.0 - 12.0, Y + 14.0, 24.0, Ink
+			C.set_font font("Sans Bold", 14.0)
+			C.set_color Ink
+			C.write X + (Tw - C.text_width(Words[i])) / 2.0, Y + 42.0, Words[i]
+			add_zone X, Y + 4.0, Tw, NAV_H - 12.0, "tab", (int)i
+			C.part "tab", Words[i], X, Y + 8.0, Tw, NAV_H - 24.0
+		}
+	}
+
+	// a call's kind, as a small arrow (missed: red)
+	void draw_kind_arrow const str &Kind, double X, double Y {
+		str Green = Theme == "light" ? "#40a02b" : "#a6e3a1"
+		str Ink = Kind == "missed" ? P.Danger.copy : (Kind == "out" ? Green : P.Accent.copy)
+		str Glyph = Kind == "out" ? "M7 17L17 7 M9 7h8v8" : "M17 7L7 17 M7 9v8h8"
+		C.set_line_width 2.4
+		C.set_color Ink
+		C.path X, Y, 16.0 / 24.0, Glyph
+	}
+
+	// when, as a line says it: "9:42" today, "Yesterday 6:30 pm", "Mon", "12 Dec"
+	str when_text long Secs const {
+		date_time T = ((moment)(Secs * 1000000000)).local
+		return T.format "h:mm am/pm"
+	}
+
+	str day_text long Secs const {
+		date_time T = ((moment)(Secs * 1000000000)).local
+		long Days = dates.today - T.date
+		if Days <= 0 {
+			return "TODAY"
+		}
+		if Days == 1 {
+			return "YESTERDAY"
+		}
+		if Days < 7 {
+			return T.format("dddd").upper
+		}
+		return T.format("d mmmm yyyy").upper
+	}
+
+	str length_text long Secs const {
+		if Secs <= 0 {
+			return ""
+		}
+		if Secs < 60 {
+			return Secs.text + " s"
+		}
+		if Secs < 3600 {
+			return (Secs / 60).text + " m"
+		}
+		return (Secs / 3600).text + " h " + (Secs % 3600 / 60).text + " m"
+	}
+
+	// a text in lines no wider than Width (only in on_draw)
+	list str wrapped const str &Text, double Width {
+		list str Lines
+		str Line
+		for Word in Text.split " " {
+			str Try = Line.length == 0 ? Word.copy : Line + " " + Word
+			if C.text_width(Try) <= Width || Line.length == 0 {
+				Line = Try.copy
+				continue
+			}
+			Lines.add Line.copy
+			Line = Word.copy
+		}
+		Lines.add Line.copy
+		return Lines
+	}
+
+	// ---- not allowed yet
+	void draw_allow double W, double H {
+		double X = SIDE
+		double Wd = W - SIDE * 2.0
+		double Y = H * 0.2
+		C.set_color P.Card
+		C.fill_round_rectangle X, Y, Wd, 270.0, 22.0
+		C.set_font font("Sans Bold", 24.0)
+		C.set_color P.Text
+		C.write X + 22.0, Y + 22.0, "CabCall"
+		C.set_font font("Sans", 16.0)
+		C.set_color P.Sub
+		str Why = Phone ? "To show your calls and contacts, and to call, CabCall needs your permission to read your calls, make calls, and read and star your contacts." : "Calls are a phone's: CabCall makes them on an Android phone. On a computer it can show pretend ones, to try it (CABBY_CALLS: the calls library says how)."
+		double Ly = Y + 66.0
+		for L in wrapped Why, Wd - 44.0 {
+			C.write X + 22.0, Ly, L
+			Ly += 23.0
+		}
+		if !Phone {
+			return
+		}
+		C.set_font font("Sans Bold", 17.0)
+		double Bw = C.text_width("Allow") + 52.0
+		double By = Y + 270.0 - 22.0 - 52.0
+		C.set_color P.Accent
+		C.fill_round_rectangle X + 22.0, By, Bw, 52.0, 18.0
+		C.set_color P.OnAccent
+		C.write X + 48.0, By + 15.0, "Allow"
+		add_zone X + 22.0, By, Bw, 52.0, "allow", 0
+		C.part "button", "Allow", X + 22.0, By, Bw, 52.0
+	}
+
+	// ---- the recent calls
+	void draw_recents double W, double H {
+		draw_title "Recents", W
+		double Top = TOP + 72.0
+		double Bottom = H - NAV_H
+		double Y = Top - Scroll
+		C.clip 0.0, Top, W, Bottom - Top
+		if Lines.length == 0 {
+			C.set_font font("Sans", 16.0)
+			C.set_color P.Sub
+			C.write SIDE + 4.0, Top + 20.0, "No calls yet"
+		}
+		str Day = ""
+		for i in Lines.length {
+			str D = day_text Lines[i].When
+			if D != Day {
+				Day = D.copy
+				Y += i > 0 ? 8.0 : 0.0
+				draw_heading D, Y + 4.0
+				Y += 28.0
+			}
+			if Y + ROW_H > Top - ROW_H && Y < Bottom {
+				draw_line (int)i, Y, W
+			}
+			Y += ROW_H - 8.0 + GAP
+		}
+		C.unclip
+		MostScroll = Y + Scroll - Bottom + 16.0
+		MostScroll = MostScroll < 0.0 ? 0.0 : MostScroll
+	}
+
+	void draw_line int I, double Y, double W {
+		call_line L = Lines[I].copy
+		double X = SIDE
+		double Wd = W - SIDE * 2.0
+		double H = ROW_H - 8.0
+		C.set_color P.Card
+		C.fill_round_rectangle X, Y, Wd, H, 18.0
+		draw_avatar L.Name, L.Number, L.Photo, X + 14.0, Y + (H - 50.0) / 2.0, 50.0
+		str Who = L.Name.length > 0 ? L.Name.copy : L.Number.copy
+		if L.Count > 1 {
+			Who += " (" + L.Count.text + ")"
+		}
+		C.set_font font("Sans Bold", 19.0)
+		C.set_color L.Kind == "missed" ? P.Danger.copy : P.Text.copy
+		double Tx = X + 78.0
+		double Room = Wd - 78.0 - 76.0
+		C.write Tx, Y + 14.0, look.fitted(C, Who, Room)
+		draw_kind_arrow L.Kind, Tx, Y + 45.0
+		// (the arrow says which way it went; a missed one says so too, in red)
+		str Said = (L.Kind == "missed" ? "Missed · " : "") + when_text(L.When)
+		str Long = length_text L.Seconds
+		if Long.length > 0 && L.Kind != "missed" {
+			Said += " · " + Long
+		}
+		C.set_font font("Sans", 15.0)
+		C.set_color P.Sub
+		C.write Tx + 22.0, Y + 43.0, look.fitted(C, Said, Room - 22.0)
+		add_zone X, Y, Wd - 70.0, H, "line", I
+		C.part "item", Who + ", " + Said, X, Y, Wd - 70.0, H
+		draw_call_button X + Wd - 66.0, Y + (H - 52.0) / 2.0, 52.0, "call line", I, "Call " + Who
+	}
+
+	// ---- the contacts
+	void draw_contacts double W, double H {
+		draw_title "Contacts", W
+		double X = SIDE
+		double Wd = W - SIDE * 2.0
+		// the box to find them in
+		double Sy = TOP + 70.0
+		C.set_color P.Field
+		C.fill_round_rectangle X, Sy, Wd, 56.0, 28.0
+		if Searching {
+			C.set_color P.Accent
+			C.set_line_width 2.0
+			C.round_rectangle X + 1.0, Sy + 1.0, Wd - 2.0, 54.0, 27.0
+		}
+		str SubInk = P.Sub.copy
+		draw_glyph SEARCH_GLYPH, X + 20.0, Sy + 17.0, 22.0, SubInk
+		C.set_font font("Sans", 18.0)
+		if Search.Text.length == 0 && !Searching {
+			C.set_color P.Sub
+			C.write X + 56.0, Sy + 16.0, "Search contacts"
+		}
+		C.set_color P.Text
+		Search.Size = 18.0
+		Search.draw C, X + 56.0, Sy + 8.0, Wd - 76.0, 40.0, Searching
+		add_zone X, Sy, Wd, 56.0, "search", 0
+		C.part "entry", "Search contacts", X, Sy, Wd, 56.0
+		double Top = Sy + 70.0
+		double Bottom = H - NAV_H
+		double Y = Top - Scroll
+		C.clip 0.0, Top, W, Bottom - Top
+		str Look = Search.Text.lower.trim
+		// the favourites, as tiles (not while searching)
+		if Look.length == 0 {
+			list int Favs
+			for i in People.length {
+				if People[i].Starred {
+					Favs.add (int)i
+				}
+			}
+			if Favs.length > 0 {
+				draw_heading "FAVOURITES", Y + 4.0
+				Y += 28.0
+				double Tw = (Wd - 20.0) / 3.0
+				for k in Favs.length {
+					double Tx = X + (double)(k % 3) * (Tw + 10.0)
+					double Ty = Y + (double)(k / 3) * 132.0
+					person Pp = People[Favs[k]].copy
+					C.set_color P.Card
+					C.fill_round_rectangle Tx, Ty, Tw, 122.0, 20.0
+					str Num = Pp.Numbers.length > 0 ? Pp.Numbers[0].copy : ""
+					draw_avatar Pp.Name, Num, Pp.Photo, Tx + (Tw - 64.0) / 2.0, Ty + 14.0, 64.0
+					C.set_font font("Sans Bold", 16.0)
+					C.set_color P.Text
+					str First = Pp.Name.split(" ")[0].copy
+					str Shown = look.fitted C, First, Tw - 12.0
+					C.write Tx + (Tw - C.text_width(Shown)) / 2.0, Ty + 88.0, Shown
+					add_zone Tx, Ty, Tw, 122.0, "person", Favs[k]
+					C.part "button", Pp.Name, Tx, Ty, Tw, 122.0
+				}
+				Y += (double)((Favs.length + 2) / 3) * 132.0 + 6.0
+			}
+		}
+		// everyone, A to Z (or those found)
+		str Letter = ""
+		int Shown = 0
+		for i in People.length {
+			person Pp = People[i].copy
+			if Look.length > 0 && !Pp.Name.lower.contains(Look) && !number_has(Pp, Look) {
+				continue
+			}
+			Shown++
+			str L = Pp.Name.length > 0 ? Pp.Name[0 to 0].upper : "#"
+			if L != Letter {
+				Letter = L.copy
+				draw_heading L, Y + 4.0
+				Y += 28.0
+			}
+			double Rh = 72.0
+			if Y + Rh > Top - Rh && Y < Bottom {
+				C.set_color P.Card
+				C.fill_round_rectangle X, Y, Wd, Rh, 18.0
+				str Num = Pp.Numbers.length > 0 ? Pp.Numbers[0].copy : ""
+				draw_avatar Pp.Name, Num, Pp.Photo, X + 14.0, Y + 13.0, 46.0
+				C.set_font font("Sans Bold", 19.0)
+				C.set_color P.Text
+				C.write X + 74.0, Y + 12.0, look.fitted(C, Pp.Name, Wd - 90.0)
+				C.set_font font("Sans", 15.0)
+				C.set_color P.Sub
+				str Labels = ""
+				for Lb in Pp.Labels {
+					if Lb.length > 0 && !Labels.contains(Lb) {
+						Labels += (Labels.length > 0 ? " · " : "") + Lb
+					}
+				}
+				C.write X + 74.0, Y + 40.0, look.fitted(C, Labels.length > 0 ? Labels : Num, Wd - 90.0)
+				add_zone X, Y, Wd, Rh, "person", (int)i
+				C.part "item", Pp.Name, X, Y, Wd, Rh
+			}
+			Y += Rh + GAP
+		}
+		if Shown == 0 {
+			C.set_font font("Sans", 16.0)
+			C.set_color P.Sub
+			C.write SIDE + 4.0, Y + 10.0, Look.length > 0 ? "No one by that name" : "No contacts yet"
+		}
+		C.unclip
+		MostScroll = Y + Scroll - Bottom + 16.0
+		MostScroll = MostScroll < 0.0 ? 0.0 : MostScroll
+	}
+
+	bool number_has const person &Pp, const str &Look const {
+		str D = digits_of Look
+		if D.length == 0 {
+			return false
+		}
+		for N in Pp.Numbers {
+			if digits_of(N).contains D {
+				return true
+			}
+		}
+		return false
+	}
+
+	// ---- the keypad
+	void draw_keypad double W, double H {
+		draw_title "Keypad", W
+		double X = SIDE
+		double Wd = W - SIDE * 2.0
+		double Y = TOP + 72.0
+		// what the digits find
+		if Found.length > 0 {
+			draw_heading "MATCHES FOR " + Digits, Y
+			Y += 24.0
+			for i in Found.length {
+				found_number F = Found[i].copy
+				C.set_color P.Card
+				C.fill_round_rectangle X, Y, Wd, 64.0, 18.0
+				str Num = F.Number.copy
+				draw_avatar F.Name, Num, F.Photo, X + 12.0, Y + 11.0, 42.0
+				C.set_font font("Sans Bold", 18.0)
+				C.set_color P.Text
+				C.write X + 66.0, Y + 9.0, look.fitted(C, F.Name.length > 0 ? F.Name : F.Number, Wd - 130.0)
+				C.set_font font("Sans", 14.0)
+				C.set_color P.Sub
+				C.write X + 66.0, Y + 36.0, look.fitted(C, F.Said, Wd - 130.0)
+				add_zone X, Y, Wd - 60.0, 64.0, "found", (int)i
+				C.part "item", (F.Name.length > 0 ? F.Name + ", " : "") + F.Said, X, Y, Wd - 60.0, 64.0
+				draw_call_button X + Wd - 56.0, Y + 9.0, 46.0, "call found", (int)i, "Call " + F.Number
+				Y += 72.0
+			}
+		}
+		// the keys, from the foot up: the call button, the twelve keys, the number
+		double Bottom = H - NAV_H - 14.0
+		double CallSize = 76.0
+		double Cy = Bottom - CallSize
+		draw_call_button (W - CallSize) / 2.0, Cy, CallSize, "call digits", 0, "Call"
+		double Kh = 72.0
+		double Kg = 10.0
+		double Kw = (Wd - 40.0 - Kg * 2.0) / 3.0
+		double Gy = Cy - 14.0 - 4.0 * Kh - 3.0 * Kg
+		list str Keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"}
+		list str Under = {"", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", ""}
+		for k in 12 {
+			double Kx = X + 20.0 + (double)(k % 3) * (Kw + Kg)
+			double Ky = Gy + (double)(k / 3) * (Kh + Kg)
+			C.set_color P.Card
+			C.fill_round_rectangle Kx, Ky, Kw, Kh, Kh / 2.0
+			C.set_font font("Sans", 30.0)
+			C.set_color P.Text
+			C.write Kx + (Kw - C.text_width(Keys[k])) / 2.0, Ky + 8.0, Keys[k]
+			C.set_font font("Sans Bold", 11.0)
+			C.set_color P.Sub
+			C.write Kx + (Kw - C.text_width(Under[k])) / 2.0, Ky + 48.0, Under[k]
+			add_zone Kx, Ky, Kw, Kh, "key", (int)k
+			C.part "button", Keys[k], Kx, Ky, Kw, Kh
+		}
+		// the number typed, and the button to rub a digit out
+		double Ny = Gy - 62.0
+		C.set_font font("Sans", 36.0)
+		C.set_color P.Text
+		str Shown = look.fitted C, Digits, Wd - 80.0
+		C.write (W - C.text_width(Shown)) / 2.0, Ny, Shown
+		C.part "text", Digits.length > 0 ? Digits : "No number typed", X, Ny, Wd, 48.0
+		if Digits.length > 0 {
+			str Ink = P.Sub.copy
+			draw_round_button W - SIDE - 56.0, Ny - 2.0, 52.0, RUB_GLYPH, Ink, "rub", "Delete a digit"
+		}
+	}
+
+	// ---- a person
+	void draw_person double W, double H {
+		double X = SIDE
+		double Wd = W - SIDE * 2.0
+		str Ink = P.Text.copy
+		draw_round_button X, TOP, 52.0, BACK_GLYPH, Ink, "back", "Back"
+		bool Known = Who >= 0 && Who < (int)People.length
+		str Name = Known ? People[Who].Name.copy : (WhoName.length > 0 ? WhoName.copy : WhoNumber.copy)
+		str Pic = Known ? People[Who].Photo.copy : WhoPhoto.copy
+		if Known {
+			bool Star = People[Who].Starred
+			C.set_color P.Edge
+			C.fill_circle W - SIDE - 26.0, TOP + 26.0, 26.0
+			C.set_color Star ? "#f2c84b" : P.Sub.copy
+			if Star {
+				C.fill_path W - SIDE - 39.0, TOP + 13.0, 26.0 / 24.0, STAR_GLYPH
+			} else {
+				C.set_line_width 2.0
+				C.path W - SIDE - 39.0, TOP + 13.0, 26.0 / 24.0, STAR_GLYPH
+			}
+			add_zone W - SIDE - 52.0, TOP, 52.0, 52.0, "star", 0
+			C.part "button", Star ? "A favourite: tap to unstar" : "Make a favourite", W - SIDE - 52.0, TOP, 52.0, 52.0
+		}
+		double Y = TOP + 64.0 - Scroll
+		double Bottom = H - NAV_H
+		C.clip 0.0, TOP + 60.0, W, Bottom - TOP - 60.0
+		str ByNumber = WhoNumber.copy
+		draw_avatar Name, ByNumber, Pic, (W - 110.0) / 2.0, Y, 110.0
+		Y += 124.0
+		C.set_font font("Sans Bold", 28.0)
+		C.set_color P.Text
+		str Fitted = look.fitted C, Name, Wd
+		C.write (W - C.text_width(Fitted)) / 2.0, Y, Fitted
+		Y += 52.0
+		// Call, Message, Edit (Add, for a number that isn't a contact)
+		double Bw = (Wd - 20.0) / 3.0
+		list str Words = {"Call", "Message", Known ? "Edit" : "Add"}
+		list str Whats = {"call person", "message", Known ? "edit" : "add"}
+		list str Glyphs = {PHONE_GLYPH.copy, MESSAGE_GLYPH.copy, Known ? EDIT_GLYPH.copy : ADD_GLYPH.copy}
+		for i in 3 {
+			double Bx = X + (double)i * (Bw + 10.0)
+			C.set_color i == 0 ? "#2f8f4f" : P.Card.copy
+			C.fill_round_rectangle Bx, Y, Bw, 84.0, 20.0
+			str Ink = i == 0 ? "#ffffff" : P.Text.copy
+			draw_glyph Glyphs[i], Bx + Bw / 2.0 - 12.0, Y + 16.0, 24.0, Ink
+			C.set_font font("Sans Bold", 15.0)
+			C.set_color Ink
+			C.write Bx + (Bw - C.text_width(Words[i])) / 2.0, Y + 50.0, Words[i]
+			add_zone Bx, Y, Bw, 84.0, Whats[i], 0
+			C.part "button", Words[i], Bx, Y, Bw, 84.0
+		}
+		Y += 100.0
+		// their numbers
+		list str Nums
+		list str Labs
+		if Known {
+			Nums = People[Who].Numbers.copy
+			Labs = People[Who].Labels.copy
+		} else {
+			Nums.add WhoNumber.copy
+			Labs.add ""
+		}
+		for i in Nums.length {
+			C.set_color P.Card
+			C.fill_round_rectangle X, Y, Wd, 72.0, 18.0
+			C.set_font font("Sans Bold", 19.0)
+			C.set_color P.Text
+			C.write X + 18.0, Y + 12.0, look.fitted(C, Nums[i], Wd - 90.0)
+			C.set_font font("Sans", 15.0)
+			C.set_color P.Sub
+			C.write X + 18.0, Y + 40.0, Labs[i].length > 0 ? Labs[i] : "Phone"
+			draw_call_button X + Wd - 64.0, Y + 10.0, 52.0, "call number", (int)i, "Call " + Nums[i]
+			Y += 72.0 + GAP
+		}
+		// their recent calls
+		bool Any = false
+		for Li in Lines.length {
+			call_line L = Lines[Li].copy
+			bool Theirs = false
+			for N in Nums {
+				if same_number N, L.Number {
+					Theirs = true
+				}
+			}
+			if !Theirs {
+				continue
+			}
+			if !Any {
+				Y += 6.0
+				draw_heading "RECENT CALLS", Y
+				Y += 26.0
+				Any = true
+			}
+			C.set_color P.Card
+			C.fill_round_rectangle X, Y, Wd, 58.0, 16.0
+			draw_kind_arrow L.Kind, X + 16.0, Y + 21.0
+			date_time T = ((moment)(L.When * 1000000000)).local
+			str Said = (L.Kind == "missed" ? "Missed · " : "") + T.format("ddd d mmm · h:mm am/pm")
+			C.set_font font("Sans", 16.0)
+			C.set_color L.Kind == "missed" ? P.Danger.copy : P.Text.copy
+			C.write X + 42.0, Y + 18.0, look.fitted(C, Said, Wd - 120.0)
+			str Right = L.Count > 1 ? "×" + L.Count.text : length_text(L.Seconds)
+			C.set_color P.Sub
+			C.write X + Wd - 16.0 - C.text_width(Right), Y + 18.0, Right
+			C.part "text", Said + (Right.length > 0 ? ", " + Right : ""), X, Y, Wd, 58.0
+			Y += 58.0 + 8.0
+		}
+		C.unclip
+		MostScroll = Y + Scroll - Bottom + 16.0
+		MostScroll = MostScroll < 0.0 ? 0.0 : MostScroll
+	}
+
+	// ---- the menu: the colours
+	void draw_menu double W, double H {
+		C.set_color P.Shade
+		C.fill_rectangle 0.0, 0.0, W, H
+		Zones.clear
+		add_zone 0.0, 0.0, W, H, "menu away", 0
+		double Mw = 260.0
+		double X = W - SIDE - Mw
+		double Y = TOP + 60.0
+		list str Words = {"Dark", "Light", "The desktop's colours", "Make CabCall the phone app"}
+		list str Ids = {"dark", "light", "desktop", "default"}
+		int N = Phone ? 4 : 3
+		C.set_color P.Card
+		C.fill_round_rectangle X, Y, Mw, 16.0 + (double)N * 56.0, 20.0
+		for i in N {
+			double Ry = Y + 8.0 + (double)i * 56.0
+			bool On = Ids[i] == Theme
+			if On {
+				C.set_color P.Edge
+				C.fill_round_rectangle X + 8.0, Ry, Mw - 16.0, 52.0, 14.0
+			}
+			C.set_font font(On ? "Sans Bold" : "Sans", 16.0)
+			C.set_color P.Text
+			C.write X + 24.0, Ry + 15.0, look.fitted(C, Words[i], Mw - 48.0)
+			add_zone X + 8.0, Ry, Mw - 16.0, 52.0, "menu item", (int)i
+			C.part "menu item", Words[i], X + 8.0, Ry, Mw - 16.0, 52.0
+		}
+	}
+
+	// ---- touching and clicking
+
+	void clicked {
+		double Mx = (double)C.mouse_x
+		double My = (double)C.mouse_y
+		int Z = zone_at Mx, My
+		if Z < 0 {
+			return
+		}
+		zone Hit = Zones[Z].copy
+		tell "tap " + Hit.What + " " + Hit.N.text
+		if Hit.What == "menu away" {
+			MenuOpen = false
+		} else if Hit.What == "menu item" {
+			list str Ids = {"dark", "light", "desktop", "default"}
+			str Id = Ids[Hit.N].copy
+			if Id == "default" {
+				tell "asked to be the default: " + desktop.ask_default("dialer").text
+			} else {
+				Theme = Id.copy
+				P = palette_for Theme
+				settings.set "cabcall", "theme", Theme
+			}
+			MenuOpen = false
+		} else if Hit.What == "menu" {
+			MenuOpen = true
+		} else if Hit.What == "allow" {
+			if calls.ask {
+				check
+			}
+		} else if Hit.What == "tab" {
+			list str Names = {"recents", "contacts", "keypad"}
+			go_tab Names[Hit.N]
+		} else if Hit.What == "line" {
+			call_line L = Lines[Hit.N].copy
+			open_number L.Number, L.Name, L.Photo
+		} else if Hit.What == "call line" {
+			str Num = Lines[Hit.N].Number.copy
+			call Num
+		} else if Hit.What == "person" {
+			set_searching false
+			open_person Hit.N
+		} else if Hit.What == "search" {
+			set_searching true
+			Search.press Mx, My, C.clicks
+		} else if Hit.What == "key" {
+			list str Keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"}
+			type_digit Keys[Hit.N]
+		} else if Hit.What == "rub" {
+			rub_digit
+		} else if Hit.What == "found" {
+			found_number F = Found[Hit.N].copy
+			open_number F.Number, F.Name, F.Photo
+		} else if Hit.What == "call found" {
+			str Num = Found[Hit.N].Number.copy
+			call Num
+		} else if Hit.What == "call digits" {
+			call_digits
+		} else if Hit.What == "back" {
+			go_back
+		} else if Hit.What == "star" {
+			star_person
+		} else if Hit.What == "call person" || Hit.What == "call number" {
+			int I = Hit.What == "call number" ? Hit.N : 0
+			str Num = person_number I
+			call Num
+		} else if Hit.What == "message" {
+			str Num = person_number 0
+			tell "message " + Num
+			desktop.open "sms:" + Num
+		} else if Hit.What == "edit" {
+			tell "edit " + People[Who].Name
+			calls.edit_contact People[Who].Id
+		} else if Hit.What == "add" {
+			tell "add " + WhoNumber
+			calls.add_contact WhoNumber
+		}
+		if Hit.What != "search" && Screen == "contacts" && Searching {
+			set_searching false
+		}
+		C.redraw
+	}
+
+	// the person shown's Ith number
+	str person_number int I const {
+		if Who >= 0 && Who < (int)People.length {
+			return I < (int)People[Who].Numbers.length ? People[Who].Numbers[I].copy : ""
+		}
+		return WhoNumber.copy
+	}
+
+	void star_person {
+		if Who < 0 || Who >= (int)People.length {
+			return
+		}
+		bool On = !People[Who].Starred
+		if calls.set_starred People[Who].Id, On {
+			People[Who].Starred = On
+			tell (On ? "starred " : "unstarred ") + People[Who].Name
+			say_note On ? "A favourite" : "Not a favourite"
+		} else {
+			say_note "Couldn't change the favourites"
+		}
+	}
+
+	void go_back {
+		Screen = Tab.copy
+		Scroll = 0.0
+		tell "screen " + Screen
+	}
+
+	void type_digit const str &D {
+		Digits += D
+		find_digits
+	}
+
+	void rub_digit {
+		if Digits.length > 0 {
+			Digits = Digits[to Digits.length - 2]
+		}
+		find_digits
+	}
+
+	// the number typed, called (none typed: the last one called, put back,
+	// as phones do)
+	void call_digits {
+		if Digits.length == 0 {
+			for i in Calls.length {
+				if Calls[i].Kind == "out" {
+					Digits = Calls[i].Number.copy
+					find_digits
+					return
+				}
+			}
+			return
+		}
+		str Num = Digits.copy
+		call Num
+	}
+
+	void moved {
+		if Screen == "contacts" && Searching && Search.drag((double)C.mouse_x) {
+			C.redraw
+		}
+	}
+
+	void panned {
+		Scroll -= C.pan_dy
+		Scroll = Scroll < 0.0 ? 0.0 : (Scroll > MostScroll ? MostScroll : Scroll)
+		C.redraw
+	}
+
+	// ---- keys
+
+	void keyed {
+		str K = key
+		if K == "escape" {
+			if MenuOpen {
+				MenuOpen = false
+			} else if Searching {
+				set_searching false
+			} else if Screen == "person" {
+				go_back
+			} else if Screen == "keypad" && Digits.length > 0 {
+				Digits = ""
+				find_digits
+			} else if Screen != "recents" {
+				go_tab "recents"
+			}
+			C.redraw
+			return
+		}
+		if Screen == "contacts" && Searching {
+			if K == "enter" {
+				set_searching false
+			} else if Phone && one_character(K) {
+				Search.insert K
+				Scroll = 0.0
+			} else {
+				if Search.key K {
+					Scroll = 0.0
+				}
+			}
+			C.redraw
+			return
+		}
+		if Screen == "keypad" {
+			if K == "backspace" {
+				rub_digit
+			} else if K == "enter" {
+				call_digits
+			} else if K.length == 1 && "0123456789*#+".contains(K) {
+				type_digit K
+			}
+			C.redraw
+			return
+		}
+		// (a phone's keyboard or a computer's: a letter on the contacts finds them)
+		if Screen == "contacts" && Phone && one_character(K) {
+			set_searching true
+			Search.insert K
+			C.redraw
+		}
+	}
+
+	bool one_character const str &K const {
+		if K.length == 0 {
+			return false
+		}
+		if ((int)K[0] & 255) >= 128 {
+			return true
+		}
+		return K.length == 1
+	}
+
+	// a computer's keyboard: what's typed, as text
+	void typed_text_in {
+		str T = typed_text
+		if Screen == "contacts" {
+			if !Searching {
+				set_searching true
+			}
+			Search.insert T.replace("\n", " ")
+			Scroll = 0.0
+		} else if Screen == "keypad" {
+			for i in T.length {
+				str D = T[i to i]
+				if "0123456789*#+".contains D {
+					type_digit D
+				}
+			}
+		}
+		C.redraw
+	}
+}
+
+int main int Argc, str Argv[] {
+	cabcall M
+	// (a number to call, from another app or the phone's Call button: tel:NUMBER)
+	if Argc > 1 {
+		M.Opening = Argv[1].copy
+	}
+	M.run
+	return 0
+}
