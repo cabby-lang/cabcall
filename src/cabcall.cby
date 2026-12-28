@@ -21,6 +21,7 @@
 
 use gui
 use calls
+use phonelink
 use desktop
 use settings
 use look
@@ -97,6 +98,17 @@ object cabcall : gui.window {
 	bool MenuOpen
 	str Opening                  // a tel: address it was opened with
 
+	// a computer's: the phone linked, over the Wi-Fi
+	bool Linked
+	bool LinkDown                // (it isn't answering)
+	str LinkAddress              // (what's typed, linking it)
+	str LinkCode
+	str LinkTyping               // "address", "code" or ""
+	str LinkProblem
+	list str Ringing             // (who's calling it: number, name)
+	long RangAt
+	str RingTold                 // (the number told of, a notification)
+
 	void build {
 		set_title "CabCall"
 		set_size 420, 780
@@ -118,11 +130,22 @@ object cabcall : gui.window {
 		on_focus focused
 		every time.milliseconds(250), tick
 		Screen = calls.allowed ? "recents" : "allow"
-		if Screen != "allow" {
+		// (a computer: the phone linked to it, over the Wi-Fi; none yet,
+		// linked first; out of reach, said)
+		if !Phone && !shell.has("CABBY_CALLS") {
+			Linked = phonelink.linked
+			if !Linked {
+				open_link
+			} else {
+				LinkDown = !phonelink.reachable
+				Screen = "recents"
+			}
+		}
+		if Screen != "allow" && Screen != "link" {
 			reload
 		}
 		tell "screen " + Screen + ", lines " + Lines.length.text + ", people " + People.length.text
-		if Opening.length > 0 && Screen != "allow" {
+		if Opening.length > 0 && Screen != "allow" && Screen != "link" {
 			str A = Opening.copy
 			dial_address A
 		}
@@ -180,6 +203,22 @@ object cabcall : gui.window {
 	}
 
 	void check {
+		if Screen == "link" {
+			CheckedAt = gui.now_ms
+			return
+		}
+		// (a computer's: the phone linked, in reach or not)
+		if Linked {
+			bool Down = !phonelink.reachable
+			if Down != LinkDown {
+				LinkDown = Down
+				C.redraw
+			}
+			if Down {
+				CheckedAt = gui.now_ms
+				return
+			}
+		}
 		if Screen == "allow" {
 			if calls.allowed {
 				Screen = "recents"
@@ -202,8 +241,13 @@ object cabcall : gui.window {
 		if gui.now_ms - CheckedAt > CHECK_MS {
 			check
 		}
+		// (a computer's: the phone ringing, shown, every second)
+		if Linked && !LinkDown && gui.now_ms - RangAt > 1000 {
+			RangAt = gui.now_ms
+			look_for_ringing
+		}
 		str Opened = desktop.next_opened
-		if Opened.length > 0 && Screen != "allow" {
+		if Opened.length > 0 && Screen != "allow" && Screen != "link" {
 			dial_address Opened
 			C.redraw
 		}
@@ -220,6 +264,67 @@ object cabcall : gui.window {
 		C.redraw
 	}
 
+	// ---- the phone linked (a computer's)
+
+	void open_link {
+		Screen = "link"
+		LinkProblem = ""
+		LinkAddress = phonelink.phone_address
+		LinkCode = ""
+		LinkTyping = LinkAddress.length > 0 ? "code" : "address"
+		MenuOpen = false
+	}
+
+	void join_phone {
+		LinkProblem = phonelink.join LinkAddress, LinkCode
+		tell "join: " + (LinkProblem.length > 0 ? LinkProblem : "linked to " + phonelink.phone_name)
+		if LinkProblem.length == 0 {
+			Linked = true
+			LinkDown = false
+			LinkTyping = ""
+			Screen = "recents"
+			Tab = "recents"
+			reload
+			say_note "Linked to " + phonelink.phone_name
+		}
+	}
+
+	void unlink {
+		phonelink.forget
+		Linked = false
+		Ringing.clear
+		Calls.clear
+		Lines.clear
+		People.clear
+		tell "unlinked"
+		open_link
+	}
+
+	// who's calling the phone: a card while it rings, and a notification
+	void look_for_ringing {
+		list str Now = calls.ringing
+		str Was = Ringing.length > 0 ? Ringing[0].copy : ""
+		str Is = Now.length > 0 ? Now[0].copy : ""
+		if Was == Is {
+			return
+		}
+		Ringing = Now.copy
+		if Is.length > 0 {
+			str Who = Now[1].length > 0 ? Now[1].copy : Is.copy
+			tell "ringing " + Who
+			if RingTold != Is {
+				RingTold = Is.copy
+				desktop.notify "Your phone is ringing", Who
+			}
+		} else {
+			tell "ringing stopped"
+			RingTold = ""
+			// (the call over: the recents, read again)
+			check
+		}
+		C.redraw
+	}
+
 	// ---- doing
 
 	void call const str &Number {
@@ -228,7 +333,7 @@ object cabcall : gui.window {
 		}
 		tell "call " + Number
 		if calls.place Number {
-			say_note "Calling " + Number
+			say_note Linked ? "Calling " + Number + " on your phone" : "Calling " + Number
 		} else {
 			say_note "Couldn't call " + Number
 		}
@@ -335,6 +440,8 @@ object cabcall : gui.window {
 		C.fill_rectangle 0.0, 0.0, W, H
 		if Screen == "allow" {
 			draw_allow W, H
+		} else if Screen == "link" {
+			draw_link W, H
 		} else {
 			if Screen == "recents" {
 				draw_recents W, H
@@ -346,6 +453,14 @@ object cabcall : gui.window {
 				draw_person W, H
 			}
 			draw_nav W, H
+		}
+		if LinkDown && Screen != "link" {
+			C.set_font font("Sans", 14.0)
+			C.set_color P.Danger
+			C.write SIDE + 4.0, TOP + 50.0, look.fitted(C, "Your phone isn't answering: same Wi-Fi? Its link on?", W - SIDE * 2.0 - 64.0)
+		}
+		if Ringing.length > 0 {
+			draw_ringing W, H
 		}
 		if MenuOpen {
 			draw_menu W, H
@@ -530,7 +645,7 @@ object cabcall : gui.window {
 		C.write X + 22.0, Y + 22.0, "CabCall"
 		C.set_font font("Sans", 16.0)
 		C.set_color P.Sub
-		str Why = Phone ? "To show your calls and contacts, and to call, CabCall needs your permission to read your calls, make calls, and read and star your contacts." : "Calls are a phone's: CabCall makes them on an Android phone. On a computer it can show pretend ones, to try it (CABBY_CALLS: the calls library says how)."
+		str Why = Phone ? "To show your calls and contacts, and to call, CabCall needs your permission to read your calls, make calls, and read and star your contacts." : "Your phone hasn't let its link read your calls yet: on your phone, open CabMessage, tap ⋯, then Link a computer, and allow what it asks."
 		double Ly = Y + 66.0
 		for L in wrapped Why, Wd - 44.0 {
 			C.write X + 22.0, Ly, L
@@ -548,6 +663,103 @@ object cabcall : gui.window {
 		C.write X + 48.0, By + 15.0, "Allow"
 		add_zone X + 22.0, By, Bw, 52.0, "allow", 0
 		C.part "button", "Allow", X + 22.0, By, Bw, 52.0
+	}
+
+	// ---- the phone linked (a computer's)
+
+	void draw_link double W, double H {
+		double X = SIDE
+		double Wd = W - SIDE * 2.0
+		if Linked {
+			draw_round_button SIDE, TOP, 44.0, BACK_GLYPH, P.Text.copy, "back", "Back"
+		}
+		C.set_font font("Sans Bold", 26.0)
+		C.set_color P.Text
+		C.write Linked ? SIDE + 56.0 : SIDE + 4.0, TOP + 8.0, "Link your phone"
+		double Y = TOP + 70.0
+		C.set_font font("Sans", 16.0)
+		C.set_color P.Sub
+		str Says = "Your phone's calls and contacts here, over your Wi-Fi: who's ringing, and a call made on it. On your phone, open CabMessage, tap ⋯, then Link a computer, and type what it shows:"
+		for L in wrapped Says, Wd {
+			C.write X, Y, L
+			Y += 24.0
+		}
+		Y += 16.0
+		list str Labels = {"Its address", "Its code"}
+		list str Keys = {"address", "code"}
+		list str Hints = {"192.168.1.23", "123 456 789"}
+		for i in 2 {
+			str Value = i == 0 ? LinkAddress.copy : LinkCode.copy
+			C.set_font font("Sans", 14.0)
+			C.set_color P.Sub
+			C.write X, Y, Labels[i]
+			Y += 24.0
+			C.set_color P.Card
+			C.fill_round_rectangle X, Y, Wd, 50.0, 16.0
+			bool On = LinkTyping == Keys[i]
+			C.set_color On ? P.Accent.copy : P.Edge.copy
+			C.set_line_width 1.5
+			C.round_rectangle X + 0.75, Y + 0.75, Wd - 1.5, 48.5, 16.0
+			C.set_font font("Sans", 18.0)
+			C.set_color Value.length > 0 ? P.Text.copy : P.Sub.copy
+			str Shown = Value.length > 0 ? Value.copy : Hints[i].copy
+			C.write X + 16.0, Y + 13.0, Shown
+			if On {
+				C.set_color P.Accent
+				C.fill_rectangle X + 17.0 + (Value.length > 0 ? C.text_width(Value) : 0.0), Y + 12.0, 2.0, 26.0
+			}
+			add_zone X, Y, Wd, 50.0, "link field", (int)i
+			C.part "entry", Labels[i], X, Y, Wd, 50.0
+			Y += 66.0
+		}
+		if LinkProblem.length > 0 {
+			C.set_font font("Sans", 14.0)
+			C.set_color P.Danger
+			str Problem = LinkProblem.copy
+			for L in wrapped Problem, Wd {
+				C.write X, Y, L
+				Y += 20.0
+			}
+			Y += 8.0
+		}
+		C.set_font font("Sans Bold", 17.0)
+		double Bw = C.text_width("Link") + 56.0
+		C.set_color P.Accent
+		C.fill_round_rectangle X, Y, Bw, 50.0, 18.0
+		C.set_color P.OnAccent
+		C.write X + 28.0, Y + 14.0, "Link"
+		add_zone X, Y, Bw, 50.0, "link go", 0
+		C.part "button", "Link", X, Y, Bw, 50.0
+	}
+
+	// the phone ringing: who, over everything, till it stops
+	void draw_ringing double W, double H {
+		str Number = Ringing[0].copy
+		str Name = Ringing.length > 1 ? Ringing[1].copy : ""
+		double Cw = W - SIDE * 2.0
+		double Ch = 120.0
+		double X = SIDE
+		double Y = TOP + 76.0
+		C.set_color P.Card
+		C.fill_round_rectangle X, Y, Cw, Ch, 22.0
+		C.set_color P.Accent
+		C.set_line_width 2.0
+		C.round_rectangle X + 1.0, Y + 1.0, Cw - 2.0, Ch - 2.0, 22.0
+		int Pi = person_for Number
+		str Pic = Pi >= 0 ? People[Pi].Photo.copy : ""
+		draw_avatar Name, Number, Pic, X + 18.0, Y + 26.0, 68.0
+		C.set_font font("Sans", 14.0)
+		C.set_color P.Accent
+		C.write X + 104.0, Y + 26.0, "Your phone is ringing"
+		C.set_font font("Sans Bold", 22.0)
+		C.set_color P.Text
+		C.write X + 104.0, Y + 48.0, look.fitted(C, Name.length > 0 ? Name : Number, Cw - 120.0)
+		if Name.length > 0 {
+			C.set_font font("Sans", 14.0)
+			C.set_color P.Sub
+			C.write X + 104.0, Y + 80.0, Number
+		}
+		C.part "notification", "Your phone is ringing: " + (Name.length > 0 ? Name : Number), X, Y, Cw, Ch
 	}
 
 	// ---- the recent calls
@@ -925,7 +1137,12 @@ object cabcall : gui.window {
 		double Y = TOP + 60.0
 		list str Words = {"Dark", "Light", "The desktop's colours", "Make CabCall the phone app"}
 		list str Ids = {"dark", "light", "desktop", "default"}
-		int N = Phone ? 4 : 3
+		// (a computer's: the phone linked, or one to link, in its place)
+		if !Phone && !shell.has("CABBY_CALLS") {
+			Words[3] = Linked ? "Unlink " + phonelink.phone_name : "Link your phone"
+			Ids[3] = Linked ? "unlink" : "link"
+		}
+		int N = Phone || !shell.has("CABBY_CALLS") ? 4 : 3
 		C.set_color P.Card
 		C.fill_round_rectangle X, Y, Mw, 16.0 + (double)N * 56.0, 20.0
 		for i in N {
@@ -957,9 +1174,14 @@ object cabcall : gui.window {
 		if Hit.What == "menu away" {
 			MenuOpen = false
 		} else if Hit.What == "menu item" {
-			list str Ids = {"dark", "light", "desktop", "default"}
+			list str Ids = {"dark", "light", "desktop", Phone ? "default" : (Linked ? "unlink" : "link")}
 			str Id = Ids[Hit.N].copy
-			if Id == "default" {
+			MenuOpen = false
+			if Id == "link" {
+				open_link
+			} else if Id == "unlink" {
+				unlink
+			} else if Id == "default" {
 				tell "asked to be the default: " + desktop.ask_default("dialer").text
 			} else {
 				Theme = Id.copy
@@ -1001,6 +1223,12 @@ object cabcall : gui.window {
 			call Num
 		} else if Hit.What == "call digits" {
 			call_digits
+		} else if Hit.What == "back" && Screen == "link" {
+			Screen = Tab.copy
+		} else if Hit.What == "link field" {
+			LinkTyping = Hit.N == 0 ? "address" : "code"
+		} else if Hit.What == "link go" {
+			join_phone
 		} else if Hit.What == "back" {
 			go_back
 		} else if Hit.What == "star" {
@@ -1115,6 +1343,29 @@ object cabcall : gui.window {
 			C.redraw
 			return
 		}
+		// (linking a phone: Enter links, Tab goes from one box to the other)
+		if Screen == "link" {
+			if K == "enter" {
+				join_phone
+			} else if K == "tab" || K == "shift+tab" {
+				LinkTyping = LinkTyping == "address" ? "code" : "address"
+			} else if K == "backspace" {
+				if LinkTyping == "address" && LinkAddress.length > 0 {
+					LinkAddress = LinkAddress[to LinkAddress.length - 2]
+				} else if LinkTyping == "code" && LinkCode.length > 0 {
+					LinkCode = LinkCode[to LinkCode.length - 2]
+				}
+			} else if K == "ctrl+v" {
+				str T = gui.clipboard.trim
+				if LinkTyping == "address" {
+					LinkAddress += T
+				} else {
+					LinkCode += T
+				}
+			}
+			C.redraw
+			return
+		}
 		if Screen == "contacts" && Searching {
 			if K == "enter" {
 				set_searching false
@@ -1161,7 +1412,14 @@ object cabcall : gui.window {
 	// a computer's keyboard: what's typed, as text
 	void typed_text_in {
 		str T = typed_text
-		if Screen == "contacts" {
+		if Screen == "link" {
+			str Clean = T.replace("\n", "").trim
+			if LinkTyping == "address" {
+				LinkAddress += Clean
+			} else if LinkTyping == "code" {
+				LinkCode += Clean
+			}
+		} else if Screen == "contacts" {
 			if !Searching {
 				set_searching true
 			}

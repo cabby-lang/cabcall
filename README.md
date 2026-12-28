@@ -40,7 +40,16 @@ Working on the desktop too, with a phone's calls, is planned.
 
 ## Building
 
-Needs Cabby 1.122.0 or newer (the calls library).
+Needs Cabby 1.127.0 or newer (a phone linked to a computer, over the Wi-Fi).
+
+## On a computer
+
+CabCall on a computer shows your phone's calls and contacts, over your
+Wi-Fi: link it once (on the phone, open CabMessage, tap ⋯, then **Link a
+computer**, and type the address and code it shows). Then a call clicked
+on the computer is made on the phone, and while the phone rings, who's
+calling shows on the computer (and in a notification). Linking CabMessage
+or CabCall links both. **Unlink**, in the menu, ends it.
 
 ```sh
 make            # cabcall (on a computer: pretend calls)
