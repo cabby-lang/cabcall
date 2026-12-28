@@ -82,6 +82,13 @@ run "press 1 348 44; wait 50; press 1 250 160; wait 50; $(shot light)"
 said "tap menu item 1" && grep -rqs light "$HOME/.config" || fail "light kept: $(ls -R "$HOME/.config" 2>/dev/null)"
 ok "the colours, light, kept"
 
+# a computer's mouse wheel: the recent calls, many, scrolled down
+fresh
+for i in $(seq 10 49); do printf '04000000%02d\tin\t%s\t60\n' "$i" "$((NOW - 100000 - i * 600))" >>"$CALLS"; done
+run "wheel 1 200 400 -3; wait 50"
+grep -q "^scrolled 180" "$WORK/out" || fail "the wheel down three steps: the calls scrolled ($(grep scrolled "$WORK/out"))"
+ok "a computer's mouse wheel scrolls the calls"
+
 # no calls to read (a computer with none pretend, and no phone linked): Link your phone
 CABBY_GUI_SCRIPT="wait 100; $(shot allow) close" timeout 60 "$EXE" >"$WORK/out" 2>&1 || fail "the window, with no calls"
 said "screen link, lines 0, people 0" || fail "no calls: Link your phone"

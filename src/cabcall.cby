@@ -121,6 +121,7 @@ object cabcall : gui.window {
 		C.on_draw draw
 		C.on_click clicked
 		C.on_pan panned
+		C.on_wheel wheeled
 		C.on_mouse_move moved
 		C.set_description "CabCall"
 		on_key keyed
@@ -312,9 +313,12 @@ object cabcall : gui.window {
 		if Is.length > 0 {
 			str Who = Now[1].length > 0 ? Now[1].copy : Is.copy
 			tell "ringing " + Who
+			// (told of by CabMessage in the background, if that's on: not twice)
 			if RingTold != Is {
 				RingTold = Is.copy
-				desktop.notify "Your phone is ringing", Who
+				if settings.get("cabmessage", "watch", "no") != "yes" {
+					desktop.notify "Your phone is ringing", Who
+				}
 			}
 		} else {
 			tell "ringing stopped"
@@ -1318,7 +1322,18 @@ object cabcall : gui.window {
 	}
 
 	void panned {
-		Scroll -= C.pan_dy
+		scroll_by C.pan_dy
+	}
+
+	// a computer's mouse wheel (or touchpad): as a finger drawn, three
+	// lines a step
+	void wheeled {
+		scroll_by C.wheel_steps * 60.0
+		tell "scrolled " + Scroll.text
+	}
+
+	void scroll_by double Dy {
+		Scroll -= Dy
 		Scroll = Scroll < 0.0 ? 0.0 : (Scroll > MostScroll ? MostScroll : Scroll)
 		C.redraw
 	}
