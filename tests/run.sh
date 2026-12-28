@@ -82,10 +82,33 @@ run "press 1 348 44; wait 50; press 1 250 160; wait 50; $(shot light)"
 said "tap menu item 1" && grep -rqs light "$HOME/.config" || fail "light kept: $(ls -R "$HOME/.config" 2>/dev/null)"
 ok "the colours, light, kept"
 
-# no calls to read (a computer with none pretend): its Allow
+# no calls to read (a computer with none pretend, and no phone linked): Link your phone
 CABBY_GUI_SCRIPT="wait 100; $(shot allow) close" timeout 60 "$EXE" >"$WORK/out" 2>&1 || fail "the window, with no calls"
-said "screen allow, lines 0, people 0" || fail "no calls: its Allow"
-ok "no calls to read: its Allow"
+said "screen link, lines 0, people 0" || fail "no calls: Link your phone"
+ok "no calls to read: Link your phone"
+
+# on a computer, with no pretend calls: a phone linked over the Wi-Fi (a
+# pretend one here, on 127.0.0.1), its address and code typed; then its
+# calls, one made on it, and it ringing shown
+if python3 -c "import cryptography" 2>/dev/null; then
+	python3 "$HERE/fakephone.py" 123456789 "$WORK/phone.log" "$WORK/ring" &
+	PHONE=$!
+	sleep 1
+	(unset CABBY_CALLS; CABBY_GUI_SCRIPT="wait 100; $(shot link) text 127.0.0.1; key tab; text 123456789; key enter; wait 100; $(shot linked) close" timeout 60 "$EXE" >"$WORK/out" 2>&1) || fail "linking: the window"
+	said "screen link, lines 0, people 0" || fail "linking: a computer with no phone linked starts at Link your phone"
+	said "join: linked to Fake Phone" || fail "linking: address and code typed, linked"
+	(unset CABBY_CALLS; CABBY_GUI_SCRIPT="wait 100; key enter; wait 100; close" timeout 60 "$EXE" tel:0400555666 >"$WORK/out" 2>&1) || fail "linked: the window"
+	said "screen recents, lines 2, people 1" || fail "linked: the phone's calls and contacts ($(head -2 "$WORK/out"))"
+	grep -q "^calls place	0400555666" "$WORK/phone.log" || fail "linked: a call made on the phone ($(tail -3 "$WORK/phone.log"))"
+	(sleep 2; touch "$WORK/ring"; sleep 3; rm -f "$WORK/ring") &
+	(unset CABBY_CALLS; CABBY_GUI_SCRIPT="wait 100; pause 3000; wait 1500; $(shot ringing) pause 2500; wait 1500; close" timeout 60 "$EXE" >"$WORK/out" 2>&1) || fail "ringing: the window"
+	said "ringing Anna" || fail "ringing: Anna calling the phone, shown"
+	said "ringing stopped" || fail "ringing: it stopped, the card gone"
+	kill $PHONE 2>/dev/null
+	ok "on a computer: a phone linked, its calls read, one made on it, it ringing shown"
+else
+	echo "skip a phone linked (python3's cryptography isn't here, for a pretend phone)"
+fi
 
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"
