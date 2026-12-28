@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CabCall
+GenericName=Phone
+Comment=A phone's calls and contacts, in Cabpatch's look
+Exec=cabcall %u
+Icon=cabcall
+Terminal=false
+Categories=Network;Telephony;
+MimeType=x-scheme-handler/tel;
+StartupWMClass=cabcall

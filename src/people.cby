@@ -1,0 +1,239 @@
+// people.cby -- CabCall's calls and contacts, as it shows them: the
+// recent calls grouped (several from one number, one after another, of
+// one kind, on one day: a line, with how many), each contact once with
+// all their numbers, and what the keypad's digits find (a number with
+// them in it, or a name spelt by them: 5 6 is "Jo").
+
+use calls
+use time
+
+// a line of the recent calls: one call, or several in a row from one
+// number, of one kind, on one day
+struct call_line {
+	str Number
+	str Name
+	str Photo
+	str Kind        // "in", "out", "missed" (rejected and blocked are missed; voicemail's in)
+	long When       // the newest's
+	long Seconds    // the newest's
+	int Count
+}
+
+// a contact, once: their id, name, photo, whether they're a favourite,
+// and their numbers with their labels
+struct person {
+	long Id
+	str Name
+	str Photo
+	bool Starred
+	list str Numbers
+	list str Labels
+}
+
+// what the keypad found: a contact's number, or a recent one's
+struct found_number {
+	str Number
+	str Name
+	str Photo
+	str Said        // "Mobile · 0498 765 432", "Recent · Incoming"
+}
+
+str plain_kind const str &Kind {
+	if Kind == "rejected" || Kind == "blocked" || Kind == "missed" {
+		return "missed"
+	}
+	if Kind == "out" {
+		return "out"
+	}
+	return "in"
+}
+
+// a number's digits only (and a leading +): to compare two
+str digits_of const str &Number {
+	str Out = ""
+	for i in Number.length {
+		str D = Number[i to i]
+		if D.is_int || (D == "+" && Out.length == 0) {
+			Out += D
+		}
+	}
+	return Out
+}
+
+// the same number, written two ways: the same digits, or the same last
+// nine (0412 345 678 and +61 412 345 678)
+bool same_number const str &A, const str &B {
+	str Da = digits_of A
+	str Db = digits_of B
+	if Da == Db {
+		return true
+	}
+	if Da.length >= 9 && Db.length >= 9 {
+		return Da[Da.length - 9 to] == Db[Db.length - 9 to]
+	}
+	return false
+}
+
+// the calls grouped, as the list shows them
+list call_line grouped const list calls.call &All {
+	list call_line Out
+	for Cl in All {
+		str K = plain_kind Cl.Kind
+		long Day = Cl.When / 86400
+		if Out.length > 0 {
+			long Last = Out.length - 1
+			if same_number(Out[Last].Number, Cl.Number) && Out[Last].Kind == K && Out[Last].When / 86400 == Day {
+				Out[Last].Count++
+				continue
+			}
+		}
+		call_line L
+		L.Number = Cl.Number.copy
+		L.Name = Cl.Name.copy
+		L.Photo = Cl.Photo.copy
+		L.Kind = K.copy
+		L.When = Cl.When
+		L.Seconds = Cl.Seconds
+		L.Count = 1
+		Out.add L
+	}
+	return Out
+}
+
+// the contacts, each once (their numbers together), A to Z
+list person people_of const list calls.contact &All {
+	list person Out
+	for Ct in All {
+		long At = -1
+		for i in Out.length {
+			if Out[i].Id == Ct.Id {
+				At = (long)i
+			}
+		}
+		if At < 0 {
+			person P
+			P.Id = Ct.Id
+			P.Name = Ct.Name.copy
+			P.Photo = Ct.Photo.copy
+			Out.add P
+			At = Out.length - 1
+		}
+		if Ct.Starred {
+			Out[At].Starred = true
+		}
+		bool Have = false
+		for N in Out[At].Numbers {
+			if same_number N, Ct.Number {
+				Have = true
+			}
+		}
+		if !Have {
+			Out[At].Numbers.add Ct.Number.copy
+			Out[At].Labels.add Ct.Label.copy
+		}
+	}
+	// (A to Z, by name, whatever order they came in)
+	for i in Out.length {
+		long J = (long)i
+		while J > 0 && Out[J - 1].Name.lower > Out[J].Name.lower {
+			person T = Out[J].copy
+			Out[J] = Out[J - 1].copy
+			Out[J - 1] = T.copy
+			J--
+		}
+	}
+	return Out
+}
+
+// a letter's key on the keypad (2 for A, B, C; "" for what isn't a letter)
+str key_of const str &Letter {
+	list str Keys = {"abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz"}
+	str L = Letter.lower
+	for i in Keys.length {
+		if Keys[i].contains L {
+			return (i + 2).text
+		}
+	}
+	return ""
+}
+
+// a name, as the keypad spells it: each word's keys, a space between
+str name_keys const str &Name {
+	str Out = ""
+	for i in Name.length {
+		str Ch = Name[i to i]
+		if Ch == " " {
+			Out += " "
+		} else {
+			Out += key_of Ch
+		}
+	}
+	return Out
+}
+
+// whether the keypad's digits spell a name: a word of it begun with them,
+// or the whole of it (its spaces left out)
+bool spells const str &Name, const str &Digits {
+	str Keys = name_keys Name
+	for Word in Keys.split " " {
+		if Word.starts_with Digits {
+			return true
+		}
+	}
+	return Keys.replace(" ", "").starts_with Digits
+}
+
+str kind_words const str &Kind {
+	if Kind == "missed" {
+		return "Missed"
+	}
+	if Kind == "out" {
+		return "Outgoing"
+	}
+	return "Incoming"
+}
+
+// what the keypad's digits find: contacts' numbers with them in, or
+// names they spell, then recent numbers with them in (Most at most)
+list found_number found_by const str &Digits, const list person &People, const list call_line &Recent, int Most {
+	list found_number Out
+	if Digits.length == 0 {
+		return Out
+	}
+	for P in People {
+		for i in P.Numbers.length {
+			if Out.length >= Most {
+				return Out
+			}
+			if digits_of(P.Numbers[i]).contains(Digits) || (i == 0 && spells(P.Name, Digits)) {
+				found_number F
+				F.Number = P.Numbers[i].copy
+				F.Name = P.Name.copy
+				F.Photo = P.Photo.copy
+				F.Said = (P.Labels[i].length > 0 ? P.Labels[i] + " · " : "") + P.Numbers[i]
+				Out.add F
+			}
+		}
+	}
+	for L in Recent {
+		if Out.length >= Most {
+			return Out
+		}
+		if L.Name.length > 0 || !digits_of(L.Number).contains(Digits) {
+			continue
+		}
+		bool Have = false
+		for F in Out {
+			if same_number F.Number, L.Number {
+				Have = true
+			}
+		}
+		if !Have {
+			found_number F
+			F.Number = L.Number.copy
+			F.Said = "Recent · " + kind_words(L.Kind)
+			Out.add F
+		}
+	}
+	return Out
+}

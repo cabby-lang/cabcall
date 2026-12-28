@@ -1,0 +1,51 @@
+# CabCall
+
+A phone's calls and contacts, in Cabpatch's look, written in
+[Cabby](https://github.com/cabby-lang/cabby) (its `calls` library).
+
+- **Recents:** the calls made and taken, newest first, with the days
+  between them.
+  - Several calls in a row from one number, of one kind, on one day, are
+    one line, with how many (Mum (3)).
+  - Missed calls are in red.
+  - The green phone calls back, and the line opens the person.
+- **Contacts:**
+  - a box to find people by name or number;
+  - your favourites (starred) as big tiles at the top;
+  - everyone else, A to Z.
+- **Keypad:** the number typed, with the contacts and recent numbers it
+  finds as you type, by number or by name (5 6 finds "Jo"). The green
+  button calls; with nothing typed, it brings back the last number you
+  called.
+- **A person:**
+  - their photo, name and star (tap it to make them a favourite);
+  - Call, Message (in your messages app) and Edit (Android's own contact
+    editor), or Add to contacts for a number that isn't one;
+  - each of their numbers;
+  - their recent calls.
+
+Everything is big for a phone, with nothing to tap smaller than 48
+points. The menu (top right) has the colours (dark, light or the
+desktop's), and on a phone, Make CabCall the phone app.
+
+It's a companion to the phone's own phone app: a call made goes to
+Android's own call screen, so CabCall works without being the default.
+It's offered for `tel:` links and the phone's Call button, opening on
+the keypad with the number typed. The first time, it asks to read your
+calls, make calls, and read and star your contacts.
+
+On a computer there are no calls, but pretend ones, to try it:
+`CABBY_CALLS=tests/store ./cabcall` (the calls library says how).
+Working on the desktop too, with a phone's calls, is planned.
+
+## Building
+
+Needs Cabby 1.122.0 or newer (the calls library).
+
+```sh
+make            # cabcall (on a computer: pretend calls)
+make test       # its tests: its window run by a script, on pretend calls
+make apk        # cabcall.apk, the Android app
+```
+
+Made by Thomas Paul Whalan, with Cabby.
