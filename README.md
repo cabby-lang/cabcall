@@ -49,7 +49,8 @@ Wi-Fi: link it once (on the phone, open CabMessage, tap ⋯, then **Link a
 computer**, and type the address and code it shows). Then a call clicked
 on the computer is made on the phone, and while the phone rings, who's
 calling shows on the computer (and in a notification). Linking CabMessage
-or CabCall links both. **Unlink**, in the menu, ends it.
+or CabCall links both. **Unlink**, in the menu, ends it. To hear of calls with CabCall closed, turn on **Tell me of texts and
+calls when closed** in CabMessage's ⋯ (on the computer).
 
 ```sh
 make            # cabcall (on a computer: pretend calls)
