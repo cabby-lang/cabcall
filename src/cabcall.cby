@@ -128,6 +128,7 @@ object cabcall : gui.window {
 	list str Ringing             // (who's calling it: number, name)
 	long RangAt
 	str RingTold                 // (the number told of, a notification)
+	long RingNotice              // (its number: Decline on it, the call declined)
 
 	void build {
 		set_title "CabCall"
@@ -265,6 +266,14 @@ object cabcall : gui.window {
 		}
 		if gui.now_ms - CheckedAt > CHECK_MS {
 			check
+		}
+		// (its ringing notification's Decline, or a click: done)
+		desktop.notice_action Chosen = desktop.next_action
+		if Chosen.Number != 0 && Chosen.Number == RingNotice {
+			tell "notice " + Chosen.Key
+			if Chosen.Key == "decline" {
+				calls.decline
+			}
 		}
 		// (a computer's: the phone ringing, shown, every second)
 		if Linked && !LinkDown && gui.now_ms - RangAt > 1000 {
@@ -587,7 +596,8 @@ object cabcall : gui.window {
 			if RingTold != Is {
 				RingTold = Is.copy
 				if settings.get("cabmessage", "watch", "no") != "yes" {
-					desktop.notify "Your phone is ringing", Who
+					list str Actions = {"default", "Open", "decline", "Decline"}
+					RingNotice = desktop.notify_with "Your phone is ringing", Who, Actions, 0
 				}
 			}
 		} else {

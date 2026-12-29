@@ -40,7 +40,7 @@ Working on the desktop too, with a phone's calls, is planned.
 
 ## Building
 
-Needs Cabby 1.128.0 or newer (its own call screen, as the phone's default phone app).
+Needs Cabby 1.130.0 or newer (notifications that do something).
 
 ## Its own call screen
 
@@ -62,7 +62,9 @@ computer**, and type the address and code it shows). Then a call clicked
 on the computer is made on the phone, and while the phone rings, who's
 calling shows on the computer (and in a notification). Linking CabMessage
 or CabCall links both. **Unlink**, in the menu, ends it. To hear of calls with CabCall closed, turn on **Tell me of texts and
-calls when closed** in CabMessage's ⋯ (on the computer).
+calls when closed** in CabMessage's ⋯ (on the computer). The ringing
+notification has **Decline**, which turns the call down on the phone
+(when CabCall is the phone's phone app).
 
 ```sh
 make            # cabcall (on a computer: pretend calls)
