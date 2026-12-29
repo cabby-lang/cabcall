@@ -82,6 +82,26 @@ run "press 1 348 44; wait 50; press 1 250 160; wait 50; $(shot light)"
 said "tap menu item 1" && grep -rqs light "$HOME/.config" || fail "light kept: $(ls -R "$HOME/.config" 2>/dev/null)"
 ok "the colours, light, kept"
 
+# its own call screen (as the phone's default phone app, Android's calls
+# handed to it; pretend ones here, $CABBY_CALLS/call, what's done noted in
+# $CABBY_CALLS/done): a call ringing, answered; one going, muted, on the
+# speaker, two keys pressed, hung up; one ringing, declined
+fresh
+printf 'ringing\t0400111222\tAnna Lee\t0\t0\t0\t1\t\t\n' >"$WORK/store/call"
+run "wait 300; $(shot ringing) press 1 295 741; wait 100"
+said "call ringing 0400111222" || fail "a call ringing: its screen"
+grep -qx "incall answer" "$WORK/store/done" || fail "Answer: answered ($(cat "$WORK/store/done" 2>/dev/null))"
+rm -f "$WORK/store/done"
+printf 'active\t0400111222\tAnna Lee\t%s\t0\t0\t1\t\t\n' "$(( $(date +%s) * 1000 - 65000 ))" >"$WORK/store/call"
+run "wait 300; $(shot in-call) press 1 75 473; press 1 314 473; press 1 195 473; wait 100; $(shot call-keys) key 1; key 2; key escape; wait 100; press 1 195 741; wait 100"
+[ "$(cat "$WORK/store/done" 2>/dev/null | paste -sd,)" = "incall mute 1,incall speaker 1,incall key 1,incall key 2,incall hang up" ] || fail "a call: muted, the speaker, two keys, hung up ($(cat "$WORK/store/done" 2>/dev/null | paste -sd,))"
+rm -f "$WORK/store/done"
+printf 'ringing\t0499888777\t\t0\t0\t0\t0\t\t\n' >"$WORK/store/call"
+run "wait 300; press 1 95 741; wait 100"
+grep -qx "incall decline" "$WORK/store/done" || fail "Decline: declined ($(cat "$WORK/store/done" 2>/dev/null))"
+rm -f "$WORK/store/call" "$WORK/store/done"
+ok "its own call screen: answered, muted, the speaker, keys, hung up, declined"
+
 # a computer's mouse wheel: the recent calls, many, scrolled down
 fresh
 for i in $(seq 10 49); do printf '04000000%02d\tin\t%s\t60\n' "$i" "$((NOW - 100000 - i * 600))" >>"$CALLS"; done

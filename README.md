@@ -40,7 +40,19 @@ Working on the desktop too, with a phone's calls, is planned.
 
 ## Building
 
-Needs Cabby 1.127.0 or newer (a phone linked to a computer, over the Wi-Fi).
+Needs Cabby 1.128.0 or newer (its own call screen, as the phone's default phone app).
+
+## Its own call screen
+
+In the menu, **Make CabCall the phone app** makes it your phone's default
+phone app (Android asks). Android then hands every call to CabCall and
+shows no call screen of its own: a call ringing comes up full screen, over
+the lock screen too, with **Decline** and **Answer** (also on its
+notification); a call going on shows who and how long, with **Mute**,
+**Keypad** (for "press 1 for…" menus), **Speaker**, **Hold** and **Swap**
+(with two calls), and a big **Hang up**. Held to your ear, the screen goes
+off. Choosing Android's own phone app again (Settings → Apps → Default
+apps) puts its call screen back.
 
 ## On a computer
 

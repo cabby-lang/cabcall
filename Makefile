@@ -24,7 +24,7 @@ cabcall: $(SOURCES)
 apk: cabcall.apk
 
 cabcall.apk: $(SOURCES)
-	$(CABBY) -c src/cabcall.cby --android --app-name CabCall --app-id org.cabby.cabcall -o $@
+	$(CABBY) -c src/cabcall.cby --android --app-name CabCall --app-id org.cabby.cabcall --app-dialer -o $@
 
 check:
 	$(CABBY) --check src/cabcall.cby
