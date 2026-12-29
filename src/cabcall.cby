@@ -695,6 +695,10 @@ object cabcall : gui.window {
 	}
 
 	void add_zone double X, double Y, double W, double H, const str &What, int N {
+		// (lit with the mouse over it: it does something when clicked)
+		if What != "link field" && What != "search" && What != "menu away" && What != "line" {
+			C.clickable X, Y, W, H
+		}
 		zone Z
 		Z.X = X
 		Z.Y = Y
