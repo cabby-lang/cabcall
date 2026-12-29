@@ -14,8 +14,13 @@
 //	           Edit (or Add to contacts, for a number that isn't one);
 //	           each of their numbers; their recent calls
 //
-// It's a companion to the phone's own phone app: a call made goes to
-// Android's own call screen. On a computer, $CABBY_CALLS gives it pretend
+//	a call     (once it's the phone's default phone app) who, how long;
+//	           ringing, Decline and Answer; going, Mute, Keypad (its
+//	           tones), Speaker, Hold, Swap (two calls) and Hang up
+//
+// It can be the phone's own phone app (⋯, Make CabCall the phone app),
+// and then Android hands it each call and shows its own call screen;
+// until then, a call made goes to Android's own call screen. On a computer, $CABBY_CALLS gives it pretend
 // calls and contacts (the calls library says how). $CABCALL_TELL: what it
 // does, printed (for its tests).
 
@@ -49,6 +54,13 @@ const str MESSAGE_GLYPH = "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 
 const str EDIT_GLYPH = "M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"
 const str ADD_GLYPH = "M12 5v14 M5 12h14"
 const str RUB_GLYPH = "M21 5H8l-6 7 6 7h13a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1z M17 9l-6 6 M11 9l6 6"
+const str MIC_GLYPH = "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z M5 11a7 7 0 0 0 14 0 M12 18v3"
+const str MIC_OFF_GLYPH = "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z M5 11a7 7 0 0 0 14 0 M12 18v3 M4 4l16 16"
+const str SPEAKER_GLYPH = "M4 9h4l5-4v14l-5-4H4z M16 9a4 4 0 0 1 0 6 M18.5 6.5a8 8 0 0 1 0 11"
+const str HOLD_GLYPH = "M8 5v14 M16 5v14"
+const str SWAP_GLYPH = "M4 8h14l-4-4 M20 16H6l4 4"
+const str DIALPAD_GLYPH = "M6 4h.01 M12 4h.01 M18 4h.01 M6 10h.01 M12 10h.01 M18 10h.01 M6 16h.01 M12 16h.01 M18 16h.01 M12 21h.01"
+const str HANG_UP_GLYPH = "M3 14.5c5-4.5 13-4.5 18 0l-1.8 3.2-4.2-1.4v-2.6a11 11 0 0 0-6 0v2.6l-4.2 1.4z"
 const str SEARCH_GLYPH = "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14 M20 20l-4-4"
 
 struct zone {
@@ -97,6 +109,14 @@ object cabcall : gui.window {
 	long NoteAt
 	bool MenuOpen
 	str Opening                  // a tel: address it was opened with
+
+	// a call going on (the phone's default phone app's: Android's calls
+	// handed to it, and its own call screen shown)
+	calls.going Going
+	long GoingAt                 // (asked for last, and the screen's last second drawn)
+	long SecondShown
+	bool CallKeys                // the keypad shown over the call's buttons
+	str CallTyped                // (the keys pressed in the call, shown)
 
 	// a computer's: the phone linked, over the Wi-Fi
 	bool Linked
@@ -239,6 +259,10 @@ object cabcall : gui.window {
 	}
 
 	void tick {
+		// (a call going on: asked for four times a second, on a phone)
+		if Phone || shell.has("CABBY_CALLS") {
+			look_at_call
+		}
 		if gui.now_ms - CheckedAt > CHECK_MS {
 			check
 		}
@@ -263,6 +287,252 @@ object cabcall : gui.window {
 		NoteAt = gui.now_ms
 		tell "note " + Words
 		C.redraw
+	}
+
+	// ---- a call going on
+
+	void look_at_call {
+		calls.going Now = calls.in_call
+		bool Was = Going.State.length > 0
+		bool Is = Now.State.length > 0
+		bool Changed = Now.State != Going.State || Now.Number != Going.Number || Now.Muted != Going.Muted || Now.Speaker != Going.Speaker || Now.Waiting != Going.Waiting
+		Going = Now.copy
+		if Changed {
+			tell "call " + (Is ? Now.State + " " + Now.Number : "none")
+			if !Is {
+				CallKeys = false
+				CallTyped = ""
+				// (the call over: it's in the recents)
+				if Was {
+					check
+				}
+			}
+			C.redraw
+			return
+		}
+		// (the time it's gone on, each second)
+		long Second = gui.now_ms / 1000
+		if Is && Second != SecondShown {
+			SecondShown = Second
+			C.redraw
+		}
+	}
+
+	// how long it's gone on: "4:07", "1:02:33"
+	str call_time const {
+		if Going.Since <= 0 {
+			return ""
+		}
+		long Ms = (long)time.now / 1000000 - Going.Since
+		long Secs = Ms < 0 ? 0 : Ms / 1000
+		long H = Secs / 3600
+		long M = Secs / 60 % 60
+		long S = Secs % 60
+		str Two = S < 10 ? "0" + S.text : S.text
+		if H > 0 {
+			return H.text + ":" + (M < 10 ? "0" + M.text : M.text) + ":" + Two
+		}
+		return M.text + ":" + Two
+	}
+
+	str call_words const {
+		if Going.State == "ringing" {
+			return "Calling you"
+		} else if Going.State == "dialling" {
+			return "Calling…"
+		} else if Going.State == "held" {
+			return "On hold"
+		} else if Going.State == "ending" || Going.State == "ended" {
+			return "Call ended"
+		}
+		str T = call_time
+		return T.length > 0 ? T : "Connected"
+	}
+
+	// the call screen: who, how long, and its buttons (big: a phone's,
+	// held in one hand, pressed without looking long)
+	void draw_call double W, double H {
+		double Mid = W / 2.0
+		str Who = Going.Name.length > 0 ? Going.Name.copy : Going.Number.copy
+		int Pi = person_for Going.Number
+		str Pic = Pi >= 0 ? People[Pi].Photo.copy : ""
+		double Y = TOP + 40.0
+		C.set_font font("Sans", 18.0)
+		C.set_color Going.State == "ringing" ? P.Accent.copy : P.Sub.copy
+		str Words = call_words
+		C.write Mid - C.text_width(Words) / 2.0, Y, Words
+		Y += 44.0
+		if !CallKeys {
+			str Nm = Going.Name.copy
+			str Nb = Going.Number.copy
+			draw_avatar Nm, Nb, Pic, Mid - 70.0, Y, 140.0
+			Y += 160.0
+		}
+		C.set_font font("Sans Bold", 32.0)
+		C.set_color P.Text
+		str Fit = look.fitted C, Who, W - SIDE * 2.0
+		C.write Mid - C.text_width(Fit) / 2.0, Y, Fit
+		Y += 46.0
+		if Going.Name.length > 0 {
+			C.set_font font("Sans", 18.0)
+			C.set_color P.Sub
+			C.write Mid - C.text_width(Going.Number) / 2.0, Y, Going.Number
+			Y += 30.0
+		}
+		C.part "heading", Who + ", " + Words, 0.0, TOP, W, Y - TOP
+		// (another call: waiting, or held)
+		if Going.Waiting.length > 0 {
+			str Other = Going.WaitingName.length > 0 ? Going.WaitingName.copy : Going.Waiting.copy
+			double Bw = W - SIDE * 2.0
+			C.set_color P.Card
+			C.fill_round_rectangle SIDE, Y + 6.0, Bw, 48.0, 16.0
+			C.set_font font("Sans", 16.0)
+			C.set_color P.Text
+			str Said = look.fitted C, "Also: " + Other, Bw - 32.0
+			C.write SIDE + 16.0, Y + 20.0, Said
+			C.part "text", "Another call: " + Other, SIDE, Y + 6.0, Bw, 48.0
+		}
+		double Big = 84.0
+		double Foot = H - 60.0 - Big
+		str Red = "#d93f3f"   // (a call's red and green: strong, in either colours, the white on them clear)
+		// ringing: Decline and Answer
+		if Going.State == "ringing" {
+			draw_call_choice Mid - 100.0 - Big / 2.0, Foot, Big, Red, HANG_UP_GLYPH, "call decline", "Decline"
+			draw_call_choice Mid + 100.0 - Big / 2.0, Foot, Big, "#2f8f4f", PHONE_GLYPH, "call answer", "Answer"
+			return
+		}
+		// going: the keypad, or the buttons; and Hang up, at the foot
+		if CallKeys {
+			draw_call_keys W, Foot - 28.0
+		} else {
+			list str Glyphs = {Going.Muted ? MIC_OFF_GLYPH.copy : MIC_GLYPH.copy, DIALPAD_GLYPH.copy, SPEAKER_GLYPH.copy}
+			list str Labels = {"Mute", "Keypad", "Speaker"}
+			list str Whats = {"call mute", "call keys", "call speaker"}
+			list bool Ons = {Going.Muted, false, Going.Speaker}
+			if Going.CanHold {
+				Glyphs.add HOLD_GLYPH.copy
+				Labels.add Going.State == "held" ? "Resume" : "Hold"
+				Whats.add "call hold"
+				Ons.add Going.State == "held"
+			}
+			if Going.Waiting.length > 0 {
+				Glyphs.add SWAP_GLYPH.copy
+				Labels.add "Swap"
+				Whats.add "call swap"
+				Ons.add false
+			}
+			double Gap = (W - SIDE * 2.0) / 3.0
+			int Rows = (int)((Glyphs.length + 2) / 3)
+			double Gy = Foot - 40.0 - (double)Rows * 112.0
+			for i in Glyphs.length {
+				double Cx = SIDE + Gap * ((double)(i % 3) + 0.5)
+				double Cy = Gy + (double)(i / 3) * 112.0
+				draw_call_toggle Cx - 38.0, Cy, 76.0, Glyphs[i], Labels[i], Whats[i], Ons[i]
+			}
+		}
+		draw_call_choice Mid - Big / 2.0, Foot, Big, Red, HANG_UP_GLYPH, "call hang up", "Hang up"
+	}
+
+	// a big round button in its colour, its word under it
+	void draw_call_choice double X, double Y, double Size, const str &Colour, const str &Glyph, const str &What, const str &Said {
+		C.set_color Colour
+		C.fill_circle X + Size / 2.0, Y + Size / 2.0, Size / 2.0
+		C.set_color "#ffffff"
+		C.set_line_width 2.5
+		C.path X + Size * 0.25, Y + Size * 0.25, Size * 0.5 / 24.0, Glyph
+		C.set_font font("Sans", 15.0)
+		C.set_color P.Text
+		C.write X + (Size - C.text_width(Said)) / 2.0, Y + Size + 8.0, Said
+		add_zone X - 10.0, Y - 10.0, Size + 20.0, Size + 36.0, What, 0
+		C.part "button", Said, X, Y, Size, Size
+	}
+
+	// a round button that's on or off (Mute, Speaker, Hold), its word under it
+	void draw_call_toggle double X, double Y, double Size, const str &Glyph, const str &Said, const str &What, bool On {
+		C.set_color On ? P.Accent.copy : P.Edge.copy
+		C.fill_circle X + Size / 2.0, Y + Size / 2.0, Size / 2.0
+		C.set_color On ? P.OnAccent.copy : P.Text.copy
+		if Glyph == DIALPAD_GLYPH {
+			// (the keypad: its keys as dots, three by three and the 0)
+			for k in 10 {
+				double Dx = X + Size * 0.5 + (double)(k < 9 ? (int)(k % 3) - 1 : 0) * Size * 0.15
+				double Dy = Y + Size * 0.28 + (double)(k < 9 ? k / 3 : 3) * Size * 0.15
+				C.fill_circle Dx, Dy, Size * 0.045
+			}
+		} else {
+			C.set_line_width 2.2
+			C.path X + Size * 0.29, Y + Size * 0.29, Size * 0.42 / 24.0, Glyph
+		}
+		C.set_font font("Sans", 15.0)
+		C.set_color P.Text
+		C.write X + (Size - C.text_width(Said)) / 2.0, Y + Size + 8.0, Said
+		add_zone X - 8.0, Y - 8.0, Size + 16.0, Size + 34.0, What, 0
+		int Part = C.part "toggle", Said, X, Y, Size, Size
+		C.part_detail Part, On ? "On" : "Off"
+	}
+
+	// the keypad, during a call: each key's tone sent; what's pressed shown
+	void draw_call_keys double W, double Bottom {
+		list str Keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"}
+		double Kw = (W - SIDE * 2.0) / 3.0
+		double Kh = 72.0
+		double Top = Bottom - 4.0 * Kh - 40.0
+		C.set_font font("Sans", 24.0)
+		C.set_color P.Text
+		str Shown = look.fitted C, CallTyped, W - SIDE * 2.0
+		C.write W / 2.0 - C.text_width(Shown) / 2.0, Top - 4.0, Shown
+		for i in Keys.length {
+			double Kx = SIDE + (double)(i % 3) * Kw
+			double Ky = Top + 36.0 + (double)(i / 3) * Kh
+			C.set_color P.Edge
+			C.fill_circle Kx + Kw / 2.0, Ky + Kh / 2.0, 30.0
+			C.set_font font("Sans", 28.0)
+			C.set_color P.Text
+			C.write Kx + (Kw - C.text_width(Keys[i])) / 2.0, Ky + Kh / 2.0 - 17.0, Keys[i]
+			add_zone Kx, Ky, Kw, Kh, "call key", (int)i
+			C.part "button", Keys[i], Kx, Ky, Kw, Kh
+		}
+		// (Hide, beside Hang up)
+		C.set_font font("Sans Bold", 16.0)
+		C.set_color P.Accent
+		double Hx = W - SIDE - 70.0
+		C.write Hx, Bottom + 58.0, "Hide"
+		add_zone Hx - 16.0, Bottom + 40.0, 90.0, 56.0, "call keys", 0
+		C.part "button", "Hide the keypad", Hx - 16.0, Bottom + 40.0, 90.0, 56.0
+	}
+
+	// a call's button, tapped
+	bool call_clicked const str &What, int N {
+		bool Done = true
+		if What == "call answer" {
+			Done = calls.answer
+		} else if What == "call decline" {
+			Done = calls.decline
+		} else if What == "call hang up" {
+			Done = calls.hang_up
+		} else if What == "call mute" {
+			Done = calls.set_muted !Going.Muted
+		} else if What == "call speaker" {
+			Done = calls.set_speaker !Going.Speaker
+		} else if What == "call hold" {
+			Done = calls.set_held Going.State != "held"
+		} else if What == "call swap" {
+			Done = calls.swap
+		} else if What == "call keys" {
+			CallKeys = !CallKeys
+		} else if What == "call key" {
+			list str Keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"}
+			str K = Keys[N].copy
+			CallTyped += K
+			Done = calls.press_key K
+		} else {
+			return false
+		}
+		tell What + (Done ? "" : ": not done")
+		// (asked again at once: what it did shown)
+		look_at_call
+		C.redraw
+		return true
 	}
 
 	// ---- the phone linked (a computer's)
@@ -442,7 +712,9 @@ object cabcall : gui.window {
 		double H = (double)C.height
 		C.set_color P.Back
 		C.fill_rectangle 0.0, 0.0, W, H
-		if Screen == "allow" {
+		if Going.State.length > 0 && Phone {
+			draw_call W, H
+		} else if Screen == "allow" {
 			draw_allow W, H
 		} else if Screen == "link" {
 			draw_link W, H
@@ -1175,6 +1447,9 @@ object cabcall : gui.window {
 		}
 		zone Hit = Zones[Z].copy
 		tell "tap " + Hit.What + " " + Hit.N.text
+		if Hit.What.starts_with("call ") && call_clicked(Hit.What, Hit.N) {
+			return
+		}
 		if Hit.What == "menu away" {
 			MenuOpen = false
 		} else if Hit.What == "menu item" {
@@ -1342,6 +1617,18 @@ object cabcall : gui.window {
 
 	void keyed {
 		str K = key
+		// (a call's screen: Back hides its keypad, and doesn't leave it;
+		// keys pressed are the call's)
+		if Going.State.length > 0 && Phone {
+			if K == "escape" {
+				CallKeys = false
+			} else if CallKeys && K.length == 1 && "0123456789*#".contains(K) {
+				CallTyped += K
+				calls.press_key K
+			}
+			C.redraw
+			return
+		}
 		if K == "escape" {
 			if MenuOpen {
 				MenuOpen = false
