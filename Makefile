@@ -43,4 +43,8 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/cabcall $(DESTDIR)$(PREFIX)/share/applications/cabcall.desktop \
 		$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/cabcall.svg
 
-.PHONY: all apk check test install uninstall
+.PHONY: all apk check test install uninstall clean
+
+clean:
+	rm -f cabcall cabcall.apk
+	rm -rf shots
