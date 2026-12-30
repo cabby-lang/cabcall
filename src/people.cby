@@ -74,15 +74,21 @@ bool same_number const str &A, const str &B {
 	return false
 }
 
+// the day a call was on, here (days before today): the phone's own day,
+// not Greenwich's
+long local_day long Secs {
+	return dates.today - ((moment)(Secs * 1000000000)).local.date
+}
+
 // the calls grouped, as the list shows them
 list call_line grouped const list calls.call &All {
 	list call_line Out
 	for Cl in All {
 		str K = plain_kind Cl.Kind
-		long Day = Cl.When / 86400
+		long Day = local_day Cl.When
 		if Out.length > 0 {
 			long Last = Out.length - 1
-			if same_number(Out[Last].Number, Cl.Number) && Out[Last].Kind == K && Out[Last].When / 86400 == Day {
+			if same_number(Out[Last].Number, Cl.Number) && Out[Last].Kind == K && local_day(Out[Last].When) == Day {
 				Out[Last].Count++
 				continue
 			}
