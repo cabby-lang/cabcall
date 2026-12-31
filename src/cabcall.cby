@@ -1140,6 +1140,10 @@ object cabcall : gui.window {
 		Search.Size = 18.0
 		Search.draw C, X + 56.0, Sy + 8.0, Wd - 76.0, 40.0, Searching
 		add_zone X, Sy, Wd, 56.0, "search", 0
+		if Searching {
+			// (on a phone, only a touch on it brings the keyboard back)
+			C.set_typing_at X, Sy, Wd, 56.0
+		}
 		C.part "entry", "Search contacts", X, Sy, Wd, 56.0
 		double Top = Sy + 70.0
 		double Bottom = H - NAV_H
